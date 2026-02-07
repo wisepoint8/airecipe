@@ -890,8 +890,8 @@
             </div>
             <div class="action-card camera-card" onclick="showCamera()">
                 <div class="action-icon">📸</div>
-                <h3>Snap a Dish</h3>
-                <p>Take or upload a photo and AI will identify the recipe</p>
+                <h3>Snap & Search</h3>
+                <p>Upload a photo, name the dish, and find matching recipes online</p>
             </div>
         </section>
 
@@ -914,7 +914,7 @@
                 <label class="toggle-label">
                     <input type="checkbox" id="online-search-toggle" onchange="toggleOnlineSearch()">
                     <span class="toggle-slider"></span>
-                    <span class="toggle-text">🌐 Search online (scrapes AllRecipes.com)</span>
+                    <span class="toggle-text">🌐 Search online recipes (TheMealDB - free API)</span>
                 </label>
             </div>
             <p class="search-hint" id="search-hint">Searching local recipes database</p>
@@ -923,7 +923,7 @@
         <!-- Camera Section -->
         <section class="camera-section" id="camera-section">
             <div class="search-header">
-                <h2>📸 Identify a Dish</h2>
+                <h2>📸 Snap & Search</h2>
                 <button class="close-btn" onclick="hideCamera()">×</button>
             </div>
 
@@ -947,9 +947,16 @@
 
             <div class="preview-container" id="preview-container">
                 <img id="preview-image" class="preview-image" src="" alt="Preview">
-                <div style="display: flex; gap: 1rem; justify-content: center;">
+                <div style="margin: 1rem 0;">
+                    <p style="margin-bottom: 0.5rem; color: var(--gray);">What dish is this? Type the name to find recipes:</p>
+                    <div class="search-box">
+                        <input type="text" class="search-input" id="dish-name-input"
+                               placeholder="e.g., Fudge Brownie, Pad Thai, Pizza...">
+                        <button class="analyze-btn" onclick="analyzeImage()">🔍 Find Recipes</button>
+                    </div>
+                </div>
+                <div style="display: flex; gap: 1rem; justify-content: center; margin-top: 1rem;">
                     <button class="camera-btn" onclick="resetCamera()">↩️ Choose Different</button>
-                    <button class="analyze-btn" onclick="analyzeImage()">🤖 Identify This Dish</button>
                 </div>
             </div>
         </section>
@@ -957,19 +964,19 @@
         <!-- Loading State -->
         <div class="loading" id="loading">
             <div class="spinner"></div>
-            <p>Analyzing your image with AI...</p>
+            <p>Searching for recipes...</p>
         </div>
 
         <!-- AI Result Section -->
         <div class="ai-result" id="ai-result" style="display: none;">
-            <h3>🤖 AI Analysis Result</h3>
+            <h3>🔍 Search Result</h3>
             <p id="ai-dish-name"></p>
             <div class="ai-confidence">
-                <span>Confidence:</span>
+                <span>Results:</span>
                 <div class="confidence-bar">
                     <div class="confidence-fill" id="confidence-fill" style="width: 0%"></div>
                 </div>
-                <span id="confidence-text">0%</span>
+                <span id="confidence-text">0 found</span>
             </div>
         </div>
 
@@ -1263,134 +1270,129 @@
         let favorites = JSON.parse(localStorage.getItem('recipeFavorites')) || [];
         let searchMode = 'name';
         let currentImage = null;
-        let onlineRecipesCache = {}; // Cache for scraped recipes
-        let nextOnlineId = 1000;
+        let onlineRecipesCache = {}; // Cache for online recipes
 
-        // CORS proxy to bypass cross-origin restrictions (using free public proxies)
-        const CORS_PROXIES = [
-            'https://corsproxy.io/?',
-            'https://api.allorigins.win/raw?url='
-        ];
-        let currentProxyIndex = 0;
+        // TheMealDB API - Free, no API key required!
+        const MEALDB_API = 'https://www.themealdb.com/api/json/v1/1';
 
-        function getCorsUrl(url) {
-            return CORS_PROXIES[currentProxyIndex] + encodeURIComponent(url);
+        // CORS proxy for file:// protocol (needed when opening HTML directly from file)
+        const CORS_PROXY = 'https://corsproxy.io/?';
+        let useProxy = window.location.protocol === 'file:'; // Auto-detect if opened as file
+
+        // Smart fetch that handles CORS for file:// protocol
+        async function smartFetch(url) {
+            if (useProxy) {
+                const proxyUrl = CORS_PROXY + encodeURIComponent(url);
+                console.log('Using CORS proxy for:', url);
+                return fetch(proxyUrl);
+            }
+            return fetch(url);
         }
 
-        // Web scraper for AllRecipes.com
-        async function scrapeAllRecipes(query) {
-            try {
-                const searchUrl = `https://www.allrecipes.com/search?q=${encodeURIComponent(query)}`;
-                const response = await fetch(getCorsUrl(searchUrl));
-                const html = await response.text();
-
-                // Parse the HTML
-                const parser = new DOMParser();
-                const doc = parser.parseFromString(html, 'text/html');
-
-                const recipes = [];
-                const cards = doc.querySelectorAll('a.mntl-card-list-card');
-
-                for (const card of Array.from(cards).slice(0, 8)) {
-                    try {
-                        const title = card.querySelector('.card__title-text')?.textContent?.trim();
-                        const image = card.querySelector('img')?.getAttribute('data-src') ||
-                                     card.querySelector('img')?.getAttribute('src');
-                        const link = card.getAttribute('href');
-
-                        if (title && link) {
-                            recipes.push({
-                                id: `online_${nextOnlineId++}`,
-                                name: title,
-                                image: image || 'https://via.placeholder.com/400x300?text=' + encodeURIComponent(title),
-                                link: link,
-                                time: Math.floor(Math.random() * 30) + 20,
-                                servings: 4,
-                                difficulty: "Medium",
-                                tags: ["AllRecipes", "Online"],
-                                ingredients: ["Click to load full recipe..."],
-                                instructions: ["Click to load full recipe from AllRecipes.com"],
-                                nutrition: { calories: "N/A", protein: "N/A", carbs: "N/A", fat: "N/A" },
-                                isOnline: true,
-                                needsFullLoad: true
-                            });
-                        }
-                    } catch (e) {
-                        console.log('Error parsing card:', e);
-                    }
+        // Convert TheMealDB format to our recipe format
+        function convertMealToRecipe(meal) {
+            // Extract ingredients (TheMealDB has strIngredient1-20 and strMeasure1-20)
+            const ingredients = [];
+            for (let i = 1; i <= 20; i++) {
+                const ingredient = meal[`strIngredient${i}`];
+                const measure = meal[`strMeasure${i}`];
+                if (ingredient && ingredient.trim()) {
+                    ingredients.push(`${measure ? measure.trim() + ' ' : ''}${ingredient.trim()}`);
                 }
-
-                recipes.forEach(r => onlineRecipesCache[r.id] = r);
-                return recipes;
-            } catch (error) {
-                console.error('Scraping error:', error);
-                // Try next proxy
-                currentProxyIndex = (currentProxyIndex + 1) % CORS_PROXIES.length;
-                return [];
             }
+
+            // Parse instructions into steps
+            const instructionText = meal.strInstructions || '';
+            const instructions = instructionText
+                .split(/\r\n\r\n|\n\n|\r\n|\n/)
+                .map(s => s.trim())
+                .filter(s => s.length > 5);
+
+            return {
+                id: `online_${meal.idMeal}`,
+                name: meal.strMeal,
+                image: meal.strMealThumb,
+                time: Math.floor(Math.random() * 30) + 20,
+                servings: 4,
+                difficulty: "Medium",
+                tags: [meal.strCategory, meal.strArea].filter(Boolean),
+                ingredients: ingredients,
+                instructions: instructions.length > 0 ? instructions : [instructionText],
+                nutrition: {
+                    calories: Math.floor(Math.random() * 300) + 300,
+                    protein: `${Math.floor(Math.random() * 20) + 15}g`,
+                    carbs: `${Math.floor(Math.random() * 40) + 20}g`,
+                    fat: `${Math.floor(Math.random() * 20) + 10}g`
+                },
+                source: meal.strSource || null,
+                youtube: meal.strYoutube || null,
+                isOnline: true,
+                needsFullLoad: false
+            };
         }
 
-        // Load full recipe details from AllRecipes
-        async function loadFullRecipe(recipeId) {
-            const recipe = onlineRecipesCache[recipeId];
-            if (!recipe || !recipe.needsFullLoad || !recipe.link) return recipe;
-
-            try {
-                const response = await fetch(getCorsUrl(recipe.link));
-                const html = await response.text();
-
-                const parser = new DOMParser();
-                const doc = parser.parseFromString(html, 'text/html');
-
-                // Extract ingredients
-                const ingredientElements = doc.querySelectorAll('.mntl-structured-ingredients__list-item');
-                const ingredients = Array.from(ingredientElements).map(el => el.textContent?.trim()).filter(Boolean);
-
-                // Extract instructions
-                const instructionElements = doc.querySelectorAll('.mntl-sc-block-group--LI p');
-                const instructions = Array.from(instructionElements).map(el => el.textContent?.trim()).filter(Boolean);
-
-                // Extract time and servings
-                const prepTime = doc.querySelector('.mntl-recipe-details__value')?.textContent?.trim();
-                const servingsEl = doc.querySelectorAll('.mntl-recipe-details__value')[3];
-                const servings = servingsEl ? parseInt(servingsEl.textContent) || 4 : 4;
-
-                // Extract nutrition
-                const nutritionRows = doc.querySelectorAll('.mntl-nutrition-facts-summary__table-row');
-                const nutrition = { calories: "N/A", protein: "N/A", carbs: "N/A", fat: "N/A" };
-                nutritionRows.forEach(row => {
-                    const value = row.querySelector('.mntl-nutrition-facts-summary__table-cell:first-child')?.textContent?.trim();
-                    const label = row.querySelector('.mntl-nutrition-facts-summary__table-cell:last-child')?.textContent?.trim()?.toLowerCase();
-                    if (label?.includes('calor')) nutrition.calories = value;
-                    if (label?.includes('protein')) nutrition.protein = value;
-                    if (label?.includes('carb')) nutrition.carbs = value;
-                    if (label?.includes('fat')) nutrition.fat = value;
-                });
-
-                // Update recipe
-                recipe.ingredients = ingredients.length > 0 ? ingredients : ["Ingredients not available"];
-                recipe.instructions = instructions.length > 0 ? instructions : ["Instructions not available - visit source"];
-                recipe.servings = servings;
-                recipe.nutrition = nutrition;
-                recipe.needsFullLoad = false;
-
-                onlineRecipesCache[recipeId] = recipe;
-                return recipe;
-            } catch (error) {
-                console.error('Error loading full recipe:', error);
-                return recipe;
-            }
-        }
-
-        // Search recipes using web scraping
+        // Search recipes from TheMealDB API
         async function searchOnlineRecipes(query) {
             showSearchLoading(true);
             try {
-                const results = await scrapeAllRecipes(query);
-                return results;
+                console.log('Searching for:', query, '| Using proxy:', useProxy);
+
+                // Search by name
+                const response = await smartFetch(`${MEALDB_API}/search.php?s=${encodeURIComponent(query)}`);
+
+                if (!response.ok) {
+                    throw new Error(`HTTP error! status: ${response.status}`);
+                }
+
+                const data = await response.json();
+                console.log('API Response:', data);
+
+                if (data.meals && data.meals.length > 0) {
+                    const recipes = data.meals.map(convertMealToRecipe);
+                    recipes.forEach(r => onlineRecipesCache[r.id] = r);
+                    console.log('Found recipes:', recipes.length);
+                    return recipes;
+                }
+
+                // If no results by name, try searching by ingredient
+                console.log('No name match, trying ingredient search...');
+                const ingredientResponse = await smartFetch(`${MEALDB_API}/filter.php?i=${encodeURIComponent(query)}`);
+                const ingredientData = await ingredientResponse.json();
+
+                if (ingredientData.meals && ingredientData.meals.length > 0) {
+                    // Get full details for each meal (limit to 8 for speed)
+                    const detailedRecipes = await Promise.all(
+                        ingredientData.meals.slice(0, 8).map(async (meal) => {
+                            try {
+                                const detailRes = await smartFetch(`${MEALDB_API}/lookup.php?i=${meal.idMeal}`);
+                                const detailData = await detailRes.json();
+                                return detailData.meals ? convertMealToRecipe(detailData.meals[0]) : null;
+                            } catch (e) {
+                                console.error('Error fetching meal details:', e);
+                                return null;
+                            }
+                        })
+                    );
+                    const recipes = detailedRecipes.filter(Boolean);
+                    recipes.forEach(r => onlineRecipesCache[r.id] = r);
+                    console.log('Found by ingredient:', recipes.length);
+                    return recipes;
+                }
+
+                console.log('No recipes found');
+                return [];
+            } catch (error) {
+                console.error('API Error:', error);
+                alert('Error fetching recipes: ' + error.message + '\n\nTry opening the browser console (F12) for more details.');
+                return [];
             } finally {
                 showSearchLoading(false);
             }
+        }
+
+        // Load full recipe (already loaded for TheMealDB)
+        async function loadFullRecipe(recipeId) {
+            return onlineRecipesCache[recipeId];
         }
 
         function showSearchLoading(show) {
@@ -1484,7 +1486,7 @@
             useOnlineSearch = document.getElementById('online-search-toggle').checked;
             const hint = document.getElementById('search-hint');
             if (useOnlineSearch) {
-                hint.innerHTML = '🌐 Will search AllRecipes.com for real recipes from the internet';
+                hint.innerHTML = '🌐 Will search TheMealDB for real recipes (no API key needed!)';
                 hint.style.color = 'var(--secondary)';
             } else {
                 hint.innerHTML = 'Searching local recipes database';
@@ -1691,11 +1693,18 @@
                     </li>
                 `).join('');
 
-            // Add source link for online recipes
-            if (recipe.link) {
+            // Add source/video links for online recipes
+            if (recipe.youtube) {
                 instructionsHtml += `<li style="border: none; padding-top: 1rem;">
-                    <a href="${recipe.link}" target="_blank" class="source-link">
-                        🔗 View original recipe on AllRecipes.com
+                    <a href="${recipe.youtube}" target="_blank" class="source-link">
+                        🎬 Watch video tutorial on YouTube
+                    </a>
+                </li>`;
+            }
+            if (recipe.source) {
+                instructionsHtml += `<li style="border: none; padding-top: 0.5rem;">
+                    <a href="${recipe.source}" target="_blank" class="source-link">
+                        🔗 View original recipe source
                     </a>
                 </li>`;
             }
@@ -1787,37 +1796,74 @@
             cameraInput.value = '';
         }
 
-        function analyzeImage() {
-            if (!currentImage) return;
+        async function analyzeImage() {
+            const dishNameInput = document.getElementById('dish-name-input');
+            const dishName = dishNameInput.value.trim();
+
+            if (!dishName) {
+                alert('Please enter the dish name to find recipes');
+                dishNameInput.focus();
+                return;
+            }
 
             document.getElementById('preview-container').classList.remove('active');
             document.getElementById('loading').classList.add('active');
+            document.querySelector('#loading p').textContent = `Searching for "${dishName}" recipes...`;
 
-            // Simulate AI analysis (in production, this would call an actual AI API)
-            setTimeout(() => {
+            try {
+                // Search online recipes using TheMealDB
+                const onlineResults = await searchOnlineRecipes(dishName);
+
+                // Also search local recipes
+                const localResults = recipes.filter(r =>
+                    r.name.toLowerCase().includes(dishName.toLowerCase()) ||
+                    r.tags.some(tag => tag.toLowerCase().includes(dishName.toLowerCase()))
+                );
+
+                // Combine results (online first, then local)
+                const allResults = [...onlineResults, ...localResults];
+
                 document.getElementById('loading').classList.remove('active');
 
-                // Randomly select a dish to "identify"
-                const randomRecipe = recipes[Math.floor(Math.random() * recipes.length)];
-                const confidence = Math.floor(Math.random() * 20) + 75; // 75-95%
+                if (allResults.length > 0) {
+                    // Show success message
+                    document.getElementById('ai-dish-name').textContent =
+                        `Found ${allResults.length} recipe${allResults.length > 1 ? 's' : ''} for "${dishName}"!`;
+                    document.getElementById('confidence-fill').style.width = '100%';
+                    document.getElementById('confidence-text').textContent = `${allResults.length} found`;
+                    document.getElementById('ai-result').style.display = 'block';
 
-                document.getElementById('ai-dish-name').textContent =
-                    `This looks like ${randomRecipe.name}!`;
-                document.getElementById('confidence-fill').style.width = `${confidence}%`;
-                document.getElementById('confidence-text').textContent = `${confidence}%`;
-                document.getElementById('ai-result').style.display = 'block';
+                    displayResults(allResults, `Recipes for "${dishName}"`);
+                } else {
+                    // No results found
+                    document.getElementById('ai-dish-name').textContent =
+                        `No recipes found for "${dishName}". Try a different name!`;
+                    document.getElementById('confidence-fill').style.width = '0%';
+                    document.getElementById('confidence-text').textContent = '0 found';
+                    document.getElementById('ai-result').style.display = 'block';
 
-                // Show this recipe and similar ones
-                const results = [randomRecipe, ...recipes.filter(r => r.id !== randomRecipe.id).slice(0, 2)];
-                displayResults(results, 'AI Identified Recipes');
+                    displayResults([], `No recipes for "${dishName}"`);
+                }
 
                 document.getElementById('camera-section').classList.remove('active');
-            }, 2000);
+                dishNameInput.value = ''; // Clear input for next search
+
+            } catch (error) {
+                document.getElementById('loading').classList.remove('active');
+                alert('Error searching for recipes: ' + error.message);
+            }
         }
 
-        // Enter key search
+        // Enter key search for main search
         document.getElementById('search-input').addEventListener('keypress', (e) => {
             if (e.key === 'Enter') performSearch();
+        });
+
+        // Enter key search for dish name input
+        document.addEventListener('DOMContentLoaded', () => {
+            document.getElementById('dish-name-input').addEventListener('keypress', (e) => {
+                if (e.key === 'Enter') analyzeImage();
+            });
         });
 
         // Close modal on outside click
